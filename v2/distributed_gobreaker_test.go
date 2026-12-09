@@ -465,3 +465,33 @@ func TestDistributedCircuitBreakerBucketIndexingConsistency(t *testing.T) {
 	assert.True(t, state1.Age >= expectedAge-1 && state1.Age <= expectedAge+1,
 		"Age should be calculated from shared start time")
 }
+
+func TestDistributedCircuitBreakerRecordsPanics(t *testing.T) {
+	store := NewMockStore()
+	settings := Settings{
+		Name: "request-panic",
+		ReadyToTrip: func(counts Counts) bool {
+			return counts.ConsecutiveFailures >= 2
+		},
+	}
+	first, err := NewDistributedCircuitBreaker[any](store, settings)
+	if !assert.NoError(t, err) {
+		return
+	}
+	second, err := NewDistributedCircuitBreaker[any](store, settings)
+	if !assert.NoError(t, err) {
+		return
+	}
+
+	for _, breaker := range []*DistributedCircuitBreaker[any]{first, second} {
+		assert.PanicsWithValue(t, "upstream panic", func() {
+			_, _ = breaker.Execute(func() (any, error) { panic("upstream panic") })
+		})
+	}
+	assertState(t, first, StateOpen)
+	_, err = first.Execute(func() (any, error) {
+		t.Error("the open breaker accepted another request")
+		return nil, nil
+	})
+	assert.ErrorIs(t, err, ErrOpenState)
+}
