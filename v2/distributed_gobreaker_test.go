@@ -174,6 +174,28 @@ func TestDistributedCircuitBreakerExecution(t *testing.T) {
 	assert.Equal(t, "test error", err.Error())
 }
 
+func TestDistributedCircuitBreakerRequestPanic(t *testing.T) {
+	store := NewMockStore()
+	settings := Settings{
+		Name:        "shared",
+		ReadyToTrip: func(c Counts) bool { return c.ConsecutiveFailures == 1 },
+	}
+	first, err := NewDistributedCircuitBreaker[any](store, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewDistributedCircuitBreaker[any](store, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cause := errors.New("request failed")
+	assert.PanicsWithValue(t, cause, func() {
+		_, _ = first.Execute(func() (any, error) { panic(cause) })
+	})
+	assert.ErrorIs(t, successRequest(peer), ErrOpenState)
+}
+
 func TestDistributedCircuitBreakerCounts(t *testing.T) {
 	dcb := setUpDCB()
 
