@@ -225,13 +225,12 @@ func (dcb *DistributedCircuitBreaker[T]) Execute(req func() (T, error)) (t T, er
 	}()
 
 	dcb.inject(shared)
-	t, err = dcb.CircuitBreaker.Execute(req)
-	shared = dcb.extract()
-
-	e := dcb.setSharedState(shared)
-	if e != nil {
-		return t, e
-	}
-
-	return t, err
+	// Execute records a panicking request before re-panicking. Publish that
+	// result while the shared lock is still held.
+	defer func() {
+		if e := dcb.setSharedState(dcb.extract()); e != nil {
+			err = e
+		}
+	}()
+	return dcb.CircuitBreaker.Execute(req)
 }
