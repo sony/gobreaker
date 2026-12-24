@@ -390,3 +390,14 @@ func TestCircuitBreakerInParallel(t *testing.T) {
 	}
 	assert.Equal(t, Counts{total, total, 0, total, 0}, customCB.counts)
 }
+
+func TestCountsAdvancesTime(t *testing.T) {
+	// Counts are cleared once the closed-state interval has passed,
+	// even if no further request arrives.
+	cb := NewCircuitBreaker(Settings{Interval: 30 * time.Second})
+	assert.Nil(t, succeed(cb))
+	assert.Equal(t, Counts{Requests: 1, TotalSuccesses: 1, ConsecutiveSuccesses: 1}, cb.Counts())
+
+	pseudoSleep(cb, 31*time.Second)
+	assert.Equal(t, Counts{}, cb.Counts())
+}
