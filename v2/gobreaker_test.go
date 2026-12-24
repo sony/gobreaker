@@ -569,3 +569,22 @@ func TestRollingWindowCircuitBreakerInParallel(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestCountsAdvancesTime(t *testing.T) {
+	// Fixed window: counts are cleared once the closed-state interval
+	// has passed, even if no further request arrives.
+	cb := NewCircuitBreaker[bool](Settings{Interval: 30 * time.Second})
+	assert.Nil(t, succeed(cb))
+	assert.Equal(t, Counts{Requests: 1, TotalSuccesses: 1, ConsecutiveSuccesses: 1}, cb.Counts())
+
+	pseudoSleep(cb, 31*time.Second)
+	assert.Equal(t, Counts{}, cb.Counts())
+
+	// Rolling window: buckets older than the interval no longer count.
+	rollingCB := newRollingWindow(nil)
+	assert.Nil(t, succeed(rollingCB))
+	assert.Equal(t, Counts{Requests: 1, TotalSuccesses: 1, ConsecutiveSuccesses: 1}, rollingCB.Counts())
+
+	pseudoSleep(rollingCB, 31*time.Second)
+	assert.Equal(t, Counts{}, rollingCB.Counts())
+}

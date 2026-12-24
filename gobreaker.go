@@ -217,6 +217,11 @@ func (cb *CircuitBreaker) Counts() Counts {
 	cb.mutex.Lock()
 	defer cb.mutex.Unlock()
 
+	// Advance time-based transitions (closed-state interval expiry
+	// and open-state timeout) so the returned counts do not include
+	// requests that have already expired.
+	cb.currentState(time.Now())
+
 	return cb.counts
 }
 
