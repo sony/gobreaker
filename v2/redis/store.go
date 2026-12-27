@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/go-redsync/redsync/v4"
@@ -15,7 +16,8 @@ type Store struct {
 	ctx    context.Context
 	client redis.UniversalClient
 	rs     *redsync.Redsync
-	mutex  map[string]*redsync.Mutex
+	mu     sync.Mutex
+	mutex  map[string]*redsync.Mutex // locks held now
 }
 
 func NewStore(addr string) gobreaker.SharedDataStore {
@@ -40,23 +42,27 @@ func NewStoreFromClient(client redis.UniversalClient) gobreaker.SharedDataStore 
 }
 
 func (rs *Store) Lock(name string) error {
-	mutex, ok := rs.mutex[name]
-	if ok {
-		return mutex.Lock()
+	// Callers must not share a redsync.Mutex, as it holds the value of one lock.
+	mutex := rs.rs.NewMutex(name, redsync.WithExpiry(5*time.Second))
+	if err := mutex.Lock(); err != nil {
+		return err
 	}
 
-	mutex = rs.rs.NewMutex(name, redsync.WithExpiry(5*time.Second))
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	rs.mutex[name] = mutex
-	return mutex.Lock()
+	return nil
 }
 
 func (rs *Store) Unlock(name string) error {
+	rs.mu.Lock()
 	mutex, ok := rs.mutex[name]
+	delete(rs.mutex, name)
+	rs.mu.Unlock()
+
 	if ok {
-		var err error
-		ok, err = mutex.Unlock()
+		ok, err := mutex.Unlock()
 		if ok && err == nil {
-			delete(rs.mutex, name)
 			return nil
 		}
 	}
