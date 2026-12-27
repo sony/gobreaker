@@ -3,6 +3,7 @@ package gobreaker
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -180,16 +181,11 @@ func (dcb *DistributedCircuitBreaker[T]) extract() SharedState {
 	return state
 }
 
-// State returns the State of DistributedCircuitBreaker.
-func (dcb *DistributedCircuitBreaker[T]) State() (state State, err error) {
-	shared, err := dcb.getSharedState()
-	if err != nil {
-		return shared.State, err
-	}
-
+// update runs f on the shared state while holding the lock of the store.
+func (dcb *DistributedCircuitBreaker[T]) update(f func()) (err error) {
 	err = dcb.lock()
 	if err != nil {
-		return state, err
+		return err
 	}
 	defer func() {
 		e := dcb.unlock()
@@ -198,40 +194,80 @@ func (dcb *DistributedCircuitBreaker[T]) State() (state State, err error) {
 		}
 	}()
 
-	dcb.inject(shared)
-	state = dcb.CircuitBreaker.State()
-	shared = dcb.extract()
+	shared, err := dcb.getSharedState()
+	if err != nil {
+		return err
+	}
 
-	err = dcb.setSharedState(shared)
+	dcb.inject(shared)
+	f()
+	return dcb.setSharedState(dcb.extract())
+}
+
+// State returns the State of DistributedCircuitBreaker.
+func (dcb *DistributedCircuitBreaker[T]) State() (state State, err error) {
+	err = dcb.update(func() {
+		state = dcb.CircuitBreaker.State()
+	})
 	return state, err
 }
 
 // Execute runs the given request if the DistributedCircuitBreaker accepts it.
+// The lock of the store is not held while the request runs.
+// If the request succeeds but its result cannot be stored, Execute returns
+// the result of the request together with the error of the store.
+// If a panic occurs in the request, the DistributedCircuitBreaker handles it
+// as an error and causes the same panic again.
 func (dcb *DistributedCircuitBreaker[T]) Execute(req func() (T, error)) (t T, err error) {
-	shared, err := dcb.getSharedState()
+	var generation, age uint64
+	var rejected error
+	err = dcb.update(func() {
+		dcb.releaseLostRequests()
+		generation, age, rejected = dcb.beforeRequest()
+	})
+	if rejected != nil {
+		return t, rejected
+	}
 	if err != nil {
 		return t, err
 	}
 
-	err = dcb.lock()
-	if err != nil {
-		return t, err
-	}
 	defer func() {
-		e := dcb.unlock()
-		if err == nil {
-			err = e
+		if e := recover(); e != nil {
+			_ = dcb.update(func() {
+				dcb.afterRequest(generation, age, fmt.Errorf("%v", e))
+			})
+			panic(e)
 		}
 	}()
 
-	dcb.inject(shared)
-	t, err = dcb.CircuitBreaker.Execute(req)
-	shared = dcb.extract()
+	t, err = req()
+	e := dcb.update(func() {
+		dcb.afterRequest(generation, age, err)
+	})
+	if err == nil {
+		err = e
+	}
+	return t, err
+}
 
-	e := dcb.setSharedState(shared)
-	if e != nil {
-		return t, e
+// releaseLostRequests makes room for new requests in the half-open state if no
+// request has started for the timeout. The process running a request can die
+// without reporting its result, which would keep the breaker half-open for ever.
+func (dcb *DistributedCircuitBreaker[T]) releaseLostRequests() {
+	dcb.mutex.Lock()
+	defer dcb.mutex.Unlock()
+
+	now := time.Now()
+	state, _, _ := dcb.currentState(now)
+	if state != StateHalfOpen {
+		return
 	}
 
-	return t, err
+	if dcb.counts.validRequests() < dcb.maxRequests {
+		// The time counts from the last request that was let in.
+		dcb.start = now
+	} else if now.Sub(dcb.start) > dcb.timeout {
+		dcb.toNewGeneration(now)
+	}
 }
