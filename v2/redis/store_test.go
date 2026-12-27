@@ -349,3 +349,21 @@ func TestRedisStore_Error_Handling(t *testing.T) {
 	err = store.Lock("test")
 	assert.Error(t, err)
 }
+
+func TestRedisStore_Shared_By_Goroutines(t *testing.T) {
+	mr, err := miniredis.Run()
+	assert.NoError(t, err)
+	defer mr.Close()
+
+	store := NewStore(mr.Addr())
+	assert.NoError(t, store.Lock("shared"))
+
+	waiting := make(chan error)
+	go func() { waiting <- store.Lock("shared") }()
+	time.Sleep(100 * time.Millisecond) // the other goroutine is waiting now
+
+	assert.NoError(t, store.Unlock("shared"))
+	assert.NoError(t, <-waiting)
+	assert.NoError(t, store.Unlock("shared"))
+	assert.False(t, mr.Exists("shared"))
+}
